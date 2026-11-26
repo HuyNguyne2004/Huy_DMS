@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+<PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <UserSecretsId>cloud-dms-auth-a3f8c1e2-7b4d-4e9a-b2f1-6c8d9e0a1b3c</UserSecretsId>
+  </PropertyGroup>
+<ItemGroup>
+<ProjectReference Include="../CloudDms.Auth.Application/CloudDms.Auth.Application.csproj" />
+<ProjectReference Include="../CloudDms.Auth.Infrastructure/CloudDms.Auth.Infrastructure.csproj" />
+
+</ItemGroup>
+<ItemGroup>
+  <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.25" PrivateAssets="all" />
+</ItemGroup>
+</Project>

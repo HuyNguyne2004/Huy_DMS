@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+packages/
+
+# Build results
+bin/
+obj/
+build/
+dist/
+artifacts/
+
+# Visual Studio & IDEs
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+!*.example
+
+# Tool & temporary files
+.freebuff/
+*.log
+*.tmp
+*.temp
+cookie.txt
+test_login.json
+*.pdf
+*.safetensors
+services/embedding/model/
+
+
+# OS files
+.DS_Store
+Thumbs.db

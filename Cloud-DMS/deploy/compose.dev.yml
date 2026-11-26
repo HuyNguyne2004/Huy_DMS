@@ -1,0 +1,63 @@
+# Dev environment — secrets live in deploy/.local/dev (never committed).
+# Run scripts/New-DevSecrets.ps1 first to populate DEV_SECRET_DIR.
+name: cloud-dms-dev
+services:
+  kong:
+    image: kong:3.9.3@sha256:92035d16d7ff86b7bc12fb1d0090d29357d924238b1880f78735f3f2fea6b631
+    environment:
+      KONG_DATABASE: 'off'
+      KONG_DECLARATIVE_CONFIG: /run/gateway/kong.yml
+      KONG_ADMIN_LISTEN: 'off'
+      KONG_STATUS_LISTEN: 'off'
+      KONG_PROXY_LISTEN: '0.0.0.0:8443 ssl'
+      KONG_SSL_CERT: /run/certs/proxy.crt
+      KONG_SSL_CERT_KEY: /run/certs/proxy.key
+      KONG_CLIENT_SSL: 'on'
+      KONG_CLIENT_SSL_CERT: /run/certs/kong.crt
+      KONG_CLIENT_SSL_CERT_KEY: /run/certs/kong.key
+      KONG_PROXY_ACCESS_LOG: 'off'
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_NGINX_WORKER_PROCESSES: '1'
+    ports:
+      - '127.0.0.1:8443:8443'
+    volumes:
+      - ${DEV_SECRET_DIR:?Run scripts/New-DevSecrets.ps1}/kong.yml:/run/gateway/kong.yml:ro
+      - ${DEV_SECRET_DIR:?Run scripts/New-DevSecrets.ps1}/runtime/kong:/run/certs:ro
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+  dms-mysql:
+    image: mysql:8.0.36
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DMS_MYSQL_ROOT_PASSWORD:?Run scripts/New-DevSecrets.ps1}
+      MYSQL_DATABASE: cloud_dms
+      MYSQL_USER: dms_service
+      MYSQL_PASSWORD: ${DMS_MYSQL_PASSWORD:?Run scripts/New-DevSecrets.ps1}
+    ports:
+      - '127.0.0.1:3307:3306'
+    volumes:
+      - dms_mysql_data:/var/lib/mysql
+  auth-mysql:
+    image: mysql:8.0.36
+    environment:
+      MYSQL_ROOT_PASSWORD: ${AUTH_MYSQL_ROOT_PASSWORD:?Run scripts/New-DevSecrets.ps1}
+      MYSQL_DATABASE: cloud_dms_auth
+      MYSQL_USER: auth_service
+      MYSQL_PASSWORD: ${AUTH_MYSQL_PASSWORD:?Run scripts/New-DevSecrets.ps1}
+    ports:
+      - '127.0.0.1:3308:3306'
+    volumes:
+      - auth_mysql_data:/var/lib/mysql
+  redis:
+    image: redis:7.4.6
+    command: ['redis-server', '/usr/local/etc/redis/redis.conf', '--tls-auth-clients', 'no']
+    ports:
+      - '127.0.0.1:6380:6379'
+    volumes:
+      - ./redis/redis.dev-secure.conf:/usr/local/etc/redis/redis.conf:ro
+      - ${DEV_SECRET_DIR:?Run scripts/New-DevSecrets.ps1}/redis.acl:/run/secrets/redis.acl:ro
+      - ${DEV_SECRET_DIR:?Run scripts/New-DevSecrets.ps1}/runtime/redis:/run/certs:ro
+      - security_redis_data:/data
+volumes:
+  dms_mysql_data:
+  auth_mysql_data:
+  security_redis_data:

@@ -1,0 +1,26 @@
+# Ghép lên deploy/compose.local.yml khi backend chạy trên máy (dotnet run / Visual Studio).
+# Chỉ mở cổng trên 127.0.0.1 để máy khác trong mạng không truy cập được.
+# Không bật trực tiếp file này: dùng scripts/dev/start.ps1 để secret nội bộ khớp với backend.
+services:
+  redis:
+    ports: !override
+      - "127.0.0.1:6379:6379"
+
+  clamav:
+    ports: !override
+      - "127.0.0.1:3310:3310"
+
+  embedding:
+    networks: !override [default, search-internal]
+    ports:
+      - "127.0.0.1:8001:8001"
+
+  preview:
+    networks: !override [default, search-internal]
+    ports:
+      - "127.0.0.1:8002:8002"
+
+  qdrant:
+    networks: !override [default, search-internal]
+    ports:
+      - "127.0.0.1:6333:6333"

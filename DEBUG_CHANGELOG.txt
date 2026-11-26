@@ -1,0 +1,100 @@
+================================================================================
+BÁO CÁO CÁC PHẦN ĐÃ XỬ LÝ ĐỂ GỠ LỖI (DEBUG) THOẢI MÁI TRONG TOÀN BỘ HỆ THỐNG
+Dự án: Cloud-DMS (Clean Architecture CQRS .NET 8 & React Frontend)
+Ngày thực hiện: 26/11/2026
+================================================================================
+
+1. TỔNG QUAN VẤN ĐỀ TRƯỚC KHI XỬ LÝ
+--------------------------------------------------------------------------------
+Khi lập trình viên đặt Breakpoint trong Visual Studio / Rider để debug luồng xử lý:
+- Sau 10s - 60s, Backend tự hủy luồng và ném ra lỗi TaskCanceledException / OperationCanceledException.
+- Sau 30s, Frontend (Axios) tự động ngắt kết nối HTTP làm Kestrel báo hủy HttpContext.RequestAborted.
+- Khi gọi vào _coordinator.ExecuteAsync:
+  + MySQL Advisory Lock (GET_LOCK) bị giới hạn cứng đúng 5 giây.
+  + Redis Security Client có lệnh WaitAsync giới hạn cứng đúng 1 giây.
+-> Hậu quả: Đang soi biến hoặc trace query thì ứng dụng bị đứt gánh và báo Server Timeout.
+
+
+2. CÁC FILE VÀ THAY ĐỔI CỤ THỂ
+--------------------------------------------------------------------------------
+
+[1] TẠO EXTENSION METHOD CHO CANCELLATION TOKEN SOURCE
+File: Cloud-DMS/src/CleanArchCqrs.Application/Common/Utils/CancellationTokenExtensions.cs
+- Thêm phương thức: CancelAfterWithDebugger(this CancellationTokenSource cts, TimeSpan delay)
+- Cơ chế: 
+  + Nếu Debugger.IsAttached == true (Đang nhấn F5 debug): tự động cấp timeout 1 giờ.
+  + Nếu chạy bình thường / Production: giữ nguyên timeout gốc (10s, 60s, 100s...).
+- Đặt trong namespace System.Threading để toàn bộ project tự nhận mà không cần thêm using.
+
+[2] NÂNG CẤP ĐỒNG LOẠT 17 COMMAND/QUERY HANDLER TRONG APPLICATION
+Chuyển toàn bộ deadline.CancelAfter(...) thành deadline.CancelAfterWithDebugger(...):
+- Features/SystemAdmin:
+  + Commands/OffboardTenantAdmin/OffboardTenantAdminCommandHandler.cs (Line 65)
+  + Queries/GetSystemAuditLogs/GetSystemAuditLogsQuery.cs (Line 41)
+- Features/TenantAdmin:
+  + Commands/OffboardDepartmentAdmin/OffboardDepartmentAdminCommandHandler.cs (Line 85)
+  + Commands/AssignVacantDepartmentLead/AssignVacantDepartmentLeadCommandHandler.cs (Line 74)
+  + Queries/GetTenantAuditLogs/GetTenantAuditLogsQuery.cs (Line 43)
+- Features/DepartmentAdmin:
+  + Commands/AllocateUserStorageQuota/AllocateUserStorageQuotaCommandHandler.cs (Line 62)
+  + Commands/CreateEmployee/CreateEmployeeCommandHandler.cs (Line 68)
+  + Commands/SetupDepartment/SetupDepartmentCommandHandler.cs (Line 56)
+  + Queries/GetDepartmentFiles/GetDepartmentFilesQueryHandler.cs (Line 24)
+  + Queries/GetDepartmentAuditLogs/GetDepartmentAuditLogsQuery.cs (Line 41)
+  + Queries/GetDepartmentSetupInfo/GetDepartmentSetupInfoQueryHandler.cs (Line 27)
+  + Queries/GetDepartmentUsersStorageQuota/GetDepartmentUsersStorageQuotaQueryHandler.cs (Line 32)
+- Features/Files:
+  + Queries/SearchFiles/SearchFilesQueryHandler.cs (Line 21)
+  + Queries/GetTenantFiles/GetTenantFilesQueryHandler.cs (Line 24)
+  + Queries/GetSharedFiles/GetSharedFilesQuery.cs (Line 31)
+  + Queries/GetSharedByMeFiles/GetSharedByMeFilesQuery.cs (Line 30)
+  + Queries/GetTrashFiles/GetTrashFilesQuery.cs (Line 29)
+  + Queries/GetAuditLogs/GetAuditLogsQuery.cs (Line 39)
+
+[3] XỬ LÝ ĐIỂM NGHẼN TẠI HỆ THỐNG ĐIỀU PHỐI (COORDINATOR)
+File: Cloud-DMS/src/CleanArchCqrs.Infrastructure/Security/AuthorizationMutationCoordinator.cs
+- Tại hàm ExecuteAsync (Line 31):
+  Nếu Debugger.IsAttached == true -> gán cancellationToken = CancellationToken.None để ngắt liên kết với sự kiện Client Timeout của trình duyệt.
+- Tại hàm AcquireScopeLockAsync (Line 226):
+  Mở rộng thời gian chờ MySQL Advisory Lock:
+  var lockTimeout = System.Diagnostics.Debugger.IsAttached ? 3600 : 5;
+  command.CommandText = $"SELECT GET_LOCK(@lockName, {lockTimeout})";
+  (Tăng thời gian giữ/chờ khóa MySQL từ 5s lên 1 giờ khi debug).
+
+[4] XỬ LÝ ĐIỂM NGHẼN 1 GIÂY CỦA REDIS CLIENT
+File: Cloud-DMS/src/CleanArchCqrs.Infrastructure/Security/RedisSecurityClient.cs
+- Tại hàm EvaluateRawAsync (Line 287):
+  Thay thế giới hạn cứng 1s:
+  var timeout = System.Diagnostics.Debugger.IsAttached ? TimeSpan.FromMinutes(10) : TimeSpan.FromSeconds(1);
+  var result = await _database.ExecuteAsync("EVAL", parameters, CommandFlags.DemandMaster).WaitAsync(timeout, ct);
+  (Tăng timeout của Redis EVAL script từ 1s lên 10 phút khi debug, tránh kích hoạt nhầm Circuit Breaker).
+
+[5] BẢO VỆ TOKEN KHI GỌI COORDINATOR & EMAIL
+File: Cloud-DMS/src/CleanArchCqrs.Application/Features/SystemAdmin/Commands/OffboardTenantAdmin/OffboardTenantAdminCommandHandler.cs
+- Thêm biến:
+  var executionToken = System.Diagnostics.Debugger.IsAttached ? CancellationToken.None : ct;
+- Truyền executionToken vào _coordinator.ExecuteAsync(...) và _emailService.SendTenantAdminInvitationAsync(...)
+  (Ngăn chặn lỗi nếu request ngoài bị hủy thì luồng đồng bộ Redis và gửi mail vẫn chạy an toàn khi debug).
+
+[6] NÂNG TIMEOUT AXIOS Ở FRONTEND (UI CLIENT)
+File: Cloud-DMS-FE/src/api/axiosClient.ts
+- Tại apiClient (Line 15):
+  timeout: import.meta.env.DEV ? 600000 : 30000
+  + Môi trường Development (npm run dev): Tăng lên 10 phút (600.000 ms).
+  + Môi trường Production (npm run build): Giữ nguyên 30 giây (30.000 ms).
+
+
+3. KẾT QUẢ VÀ ƯU ĐIỂM
+--------------------------------------------------------------------------------
+1. Trải nghiệm debug:
+   - Dừng Breakpoint bao lâu tùy ý (tối đa 1 tiếng) mà không bị TaskCanceledException.
+   - Không bị lỗi ngắt kết nối từ UI Frontend gửi sang Backend.
+   - Không bị lỗi khóa phân tán MySQL (GET_LOCK) hoặc lỗi Redis 1s.
+2. Tính an toàn Production:
+   - Toàn bộ cơ chế dùng System.Diagnostics.Debugger.IsAttached và import.meta.env.DEV.
+   - Khi chạy thực tế không gắn debugger hoặc deploy server, toàn bộ timeout ban đầu (10s, 30s, 60s) vẫn được giữ nguyên vẹn để bảo vệ hệ thống khỏi treo tài nguyên.
+   - Không cần nhớ hoàn tác (revert) code sau khi debug xong.
+3. Độ ổn định:
+   - Toàn bộ dự án CleanArchCqrs.Application và CleanArchCqrs.Infrastructure build thành công 0 lỗi.
+   - 35/35 Unit Tests của CleanArchCqrs.Tests đều PASSED 100%.
+================================================================================

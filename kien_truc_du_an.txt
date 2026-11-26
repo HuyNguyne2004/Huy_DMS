@@ -1,0 +1,26 @@
+Chào cả team,
+
+Mình tóm tắt nhanh kiến trúc hiện tại của dự án Cloud-DMS để mọi người nắm rõ cấu trúc và thống nhất cách triển khai tính năng mới:
+
+1. Tổng quan hệ thống
+- Frontend: React 19 + TypeScript + Vite (giao diện, quản lý state và gọi API qua Axios).
+- Backend: .NET 8 Web API theo mô hình Multi-Tenant (phân tách dữ liệu giữa các doanh nghiệp độc lập).
+
+2. Backend: Clean Architecture (4 tầng)
+Nguyên tắc cốt lõi: Tầng bên trong không phụ thuộc tầng bên ngoài.
+- Domain (src/CleanArchCqrs.Domain): Chứa các Entity gốc (Tenant, User, Department, FileEntry...) và quy tắc nghiệp vụ cốt lõi. Tầng này độc lập hoàn toàn, không phụ thuộc DB hay thư viện ngoài.
+- Application (src/CleanArchCqrs.Application): Xử lý nghiệp vụ (Use Cases). Định nghĩa các Interface và điều phối luồng thực thi.
+- Infrastructure (src/CleanArchCqrs.Infrastructure): Triển khai kỹ thuật cụ thể: EF Core (MySQL), dịch vụ lưu trữ (Google Drive / OneDrive / Local / S3), quét virus (ClamAV), gửi Mail.
+- API (src/CleanArchCqrs.API): Các Controller tiếp nhận HTTP request, xử lý xác thực (JWT/Middleware) và điều hướng sang tầng Application.
+
+3. Mẫu thiết kế CQRS (Sử dụng MediatR)
+Tách rời hoàn toàn luồng Đọc và Ghi:
+- Command (Thao tác Thêm / Sửa / Xóa): Đặt trong thư mục Commands/. Ví dụ: tạo phòng ban, đổi trưởng phòng, upload file.
+- Query (Thao tác Đọc / Tra cứu dữ liệu): Đặt trong thư mục Queries/. Ví dụ: lấy danh sách, tìm kiếm file.
+- Quy tắc: Controller không chứa logic xử lý hay truy vấn DB trực tiếp, chỉ chuyển tiếp Command/Query qua IMediator.Send().
+
+4. Nghiệp vụ đặc thù cần lưu ý
+- Phân quyền 4 cấp (RBAC): System Admin -> Tenant Admin -> Department Admin -> Employee.
+- Quản lý hạn mức dung lượng 4 tầng (Quota): Phân bổ từ Kho tổng -> Tenant -> Department -> User. Khi viết tính năng upload hoặc cấp phát tài nguyên, bắt buộc phải kiểm tra hạn mức để tránh vượt trần.
+
+Mọi người xem qua nhé, nếu có câu hỏi hay cần thống nhất thêm phần nào thì trao đổi thêm.

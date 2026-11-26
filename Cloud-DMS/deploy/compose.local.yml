@@ -1,0 +1,138 @@
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/api/Dockerfile
+    container_name: clouddms-api
+    networks: [default, search-internal]
+    ports:
+      - "5000:8080"
+    environment:
+      - ASPNETCORE_ENVIRONMENT=Development
+      - Database__InitializeOnStartup=false
+      - Cors__AllowedOrigins__0=http://localhost:3000
+      - ConnectionStrings__DefaultConnection=Server=mysql;Port=3306;Database=clouddms;User=root;Password=${DB_PASSWORD:-RootPass@123};
+      - SecurityRedis__ConnectionString=redis:6379,abortConnect=false
+      - JwtSettings__SecretKey=${JWT_SECRET:-SuperSecretJwtKeyWith32CharactersMin!}
+      - JwtSettings__Issuer=CloudDMS
+      - JwtSettings__Audience=CloudDMSUsers
+      - JwtSettings__ExpirationMinutes=15
+      - EmailSettings__SmtpHost=${EMAIL_SMTP_HOST:-smtp.gmail.com}
+      - EmailSettings__SenderEmail=${EMAIL_SENDER}
+      - EmailSettings__Password=${EMAIL_PASSWORD}
+      - GoogleAuth__ClientId=${GOOGLE_CLIENT_ID}
+      - GoogleAuth__ClientSecret=${GOOGLE_CLIENT_SECRET}
+      - ClamAV__Host=clamav
+      - ClamAV__Port=3310
+      - ClamAV__Enabled=true
+      - SearchIndex__TokenizerEndpoint=http://embedding:8001/
+      - Embedding__Endpoint=http://embedding:8001/
+      - Embedding__SharedSecret=${EMBEDDING_SHARED_SECRET:?EMBEDDING_SHARED_SECRET must be set}
+      - Qdrant__Endpoint=http://qdrant:6333/
+      - Preview__Endpoint=http://preview:8002/
+      - Preview__Enabled=${PREVIEW_ENABLED:-false}
+      - Preview__SharedSecret=${PREVIEW_SHARED_SECRET:-}
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clamav:
+        condition: service_started
+    restart: unless-stopped
+
+  mysql:
+    image: mysql:8.0
+    container_name: clouddms-mysql
+    ports:
+      - "3306:3306"
+    environment:
+      - MYSQL_ROOT_PASSWORD=${DB_PASSWORD:-RootPass@123}
+      - MYSQL_DATABASE=clouddms
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-p${DB_PASSWORD:-RootPass@123}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: clouddms-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  clamav:
+    image: clamav/clamav:latest
+    container_name: clouddms-clamav
+    ports:
+      - "3310:3310"
+    restart: unless-stopped
+
+  embedding:
+    build:
+      context: ../services/embedding
+      dockerfile: ../../deploy/embedding/Dockerfile
+    networks: [search-internal]
+    environment:
+      - INTERNAL_SHARED_SECRET=${EMBEDDING_SHARED_SECRET:?EMBEDDING_SHARED_SECRET must be set}
+    read_only: true
+    tmpfs: ["/tmp:size=64m,noexec,nosuid"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 64
+    restart: unless-stopped
+
+  preview:
+    build:
+      context: ../services/preview
+      dockerfile: ../../deploy/preview/Dockerfile
+    networks: [search-internal]
+    environment:
+      - INTERNAL_SHARED_SECRET=${PREVIEW_SHARED_SECRET:-}
+    read_only: true
+    user: "10001:10001"
+    tmpfs:
+      - "/tmp:size=16m,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700"
+      - "/jobs:size=256m,noexec,nosuid,nodev,uid=10001,gid=10001,mode=0700"
+    # bwrap needs CAP_SYS_ADMIN plus an unrestricted seccomp filter to create its own nested
+    # user/mount namespace for LibreOffice; Docker's own seccomp profile blocks those syscalls
+    # for an otherwise-unprivileged container. Network isolation still comes from bwrap's
+    # --unshare-all inside server.py, not from this container's own seccomp/capabilities.
+    cap_drop: [ALL]
+    cap_add: [SYS_ADMIN]
+    security_opt: ["no-new-privileges:true", "seccomp=unconfined"]
+    mem_limit: 512m
+    memswap_limit: 512m
+    cpus: 1
+    pids_limit: 64
+    restart: unless-stopped
+
+  qdrant:
+    image: qdrant/qdrant:v1.19.2@sha256:b7b0444c4c351c970b98e90a6f89c2ee4287c65b44e52b4cb503fa5b2aa927ad
+    networks: [search-internal]
+    volumes: ["qdrant-data:/qdrant/storage"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    cpus: 2
+    pids_limit: 128
+    restart: unless-stopped
+
+networks:
+  search-internal:
+    internal: true
+
+volumes:
+  qdrant-data:
+  mysql-data:

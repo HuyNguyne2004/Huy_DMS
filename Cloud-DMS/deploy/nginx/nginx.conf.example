@@ -1,0 +1,41 @@
+# Mẫu reverse proxy cho production (nginx). Container api trong compose.search-read.yml chỉ
+# bind 127.0.0.1:8080 — bắt buộc có proxy phía trước. File này KHÔNG được chạy tự động, chỉ là
+# điểm khởi đầu đúng cho người vận hành — sao chép ra ngoài repo, điền domain/cert thật, và
+# review lại trước khi dùng cho production.
+#
+# Vì sao file này tồn tại: nginx mặc định client_max_body_size = 1m. Nếu dùng giá trị mặc định,
+# toàn bộ upload qua API (luồng "legacy", xem RequestSizeLimit trong FilesController.cs) sẽ bị
+# chặn ở tầng proxy TRƯỚC KHI chạm app, dù app đã cho phép tới 100MB — lỗi sẽ là 413 từ nginx,
+# không phải lỗi nghiệp vụ rõ ràng từ app.
+
+server {
+    listen 443 ssl http2;
+    server_name api.example.invalid;  # Đổi thành domain thật.
+
+    ssl_certificate     /path/to/fullchain.pem;   # Đổi thành đường dẫn thật.
+    ssl_certificate_key /path/to/privkey.pem;      # Đổi thành đường dẫn thật.
+
+    # Mặc định cho toàn site: khớp giới hạn luồng upload "legacy" 1-request
+    # (xem [RequestSizeLimit(100 * 1024 * 1024)] trên POST /api/files/upload).
+    # Nếu hằng số đó trong code đổi, phải đổi giá trị này theo — không tự đồng bộ.
+    client_max_body_size 100m;
+
+    # Luồng multipart trực tiếp lên S3 (POST /api/files/upload-sessions, .../parts/{n}/url,
+    # .../complete): các request này chỉ là JSON nhỏ (metadata, URL ký sẵn) — dữ liệu file thật
+    # đi thẳng từ client lên S3/MinIO qua presigned URL, KHÔNG đi qua nginx này. Không cần nới
+    # client_max_body_size cho các route này dù Upload:MaxStorageBytes ở app cho phép tới 50 GiB.
+    location /api/files/upload-sessions {
+        client_max_body_size 1m;
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

@@ -1,0 +1,66 @@
+{
+  "_format_version": "3.0",
+  "_transform": true,
+  "ca_certificates": [{"id": "1d26a4fa-d966-4fbc-965b-97d48f096180", "cert": __UPSTREAM_CA__}],
+  "consumers": [{"username": "auth-signing-keys", "jwt_secrets": __JWT_CREDENTIALS__}],
+  "services": [
+    {
+      "name": "dms", "url": __DMS_URL__, "tls_verify": true,
+      "tls_verify_depth": 2, "ca_certificates": ["1d26a4fa-d966-4fbc-965b-97d48f096180"],
+      "retries": 0, "connect_timeout": 2000, "read_timeout": 10000, "write_timeout": 10000,
+      "routes": [
+        {"name": "dms-api", "paths": ["/api/"], "protocols": ["https"], "strip_path": false}
+      ],
+      "plugins": [{"name": "jwt", "config": {
+        "key_claim_name": "auth_key", "claims_to_verify": ["exp", "nbf"],
+        "header_names": ["authorization"], "uri_param_names": ["access_token"], "cookie_names": [],
+        "maximum_expiration": 300, "run_on_preflight": true
+      }}]
+    },
+    {
+      "_comment": "Day tung phan file lon qua backend (Google Drive chan CORS voi PUT truc tiep tu trinh duyet). Mot phan 16 MB phai di vao backend roi len Google truoc khi tra loi, nen khong dung duoc read_timeout 10s cua service 'dms'. Tach service rieng de khong noi long timeout cho moi endpoint khac.",
+      "name": "dms-upload-part", "url": __DMS_URL__, "tls_verify": true,
+      "tls_verify_depth": 2, "ca_certificates": ["1d26a4fa-d966-4fbc-965b-97d48f096180"],
+      "retries": 0, "connect_timeout": 5000, "read_timeout": 120000, "write_timeout": 120000,
+      "routes": [
+        {"name": "dms-upload-part", "paths": ["~/api/files/upload-sessions/[0-9a-fA-F-]{36}/parts/[0-9]+$"], "methods": ["PUT"], "regex_priority": 10, "protocols": ["https"], "strip_path": false}
+      ],
+      "plugins": [{"name": "jwt", "config": {
+        "key_claim_name": "auth_key", "claims_to_verify": ["exp", "nbf"],
+        "header_names": ["authorization"], "uri_param_names": ["access_token"], "cookie_names": [],
+        "maximum_expiration": 300, "run_on_preflight": true
+      }}]
+    },
+    {
+      "name": "dms-download", "url": __DMS_URL__, "tls_verify": true,
+      "tls_verify_depth": 2, "ca_certificates": ["1d26a4fa-d966-4fbc-965b-97d48f096180"],
+      "retries": 0,
+      "routes": [
+        {"name": "dms-download-ticket", "paths": ["~/api/files/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/download$"], "methods": ["GET"], "regex_priority": 10, "protocols": ["https"], "strip_path": false}
+      ]
+    },
+    {
+      "name": "auth", "url": __AUTH_URL__, "tls_verify": true,
+      "tls_verify_depth": 2, "ca_certificates": ["1d26a4fa-d966-4fbc-965b-97d48f096180"],
+      "retries": 0, "connect_timeout": 2000, "read_timeout": 10000, "write_timeout": 10000,
+      "routes": [
+        {"name": "auth-login", "paths": ["~/(?i:api/auth/login)/?$"], "protocols": ["https"], "strip_path": false,
+         "plugins": [{"name": "rate-limiting", "config": {"minute": 30, "limit_by": "ip", "policy": "local", "fault_tolerant": false}}]},
+        {"name": "auth-google-start", "paths": ["~/(?i:api/auth/google/start)/?$"], "regex_priority": 1, "protocols": ["https"], "strip_path": false,
+         "plugins": [{"name": "rate-limiting", "config": {"minute": 30, "limit_by": "ip", "policy": "local", "fault_tolerant": false}}]},
+        {"name": "auth-public", "paths": ["/api/auth"], "protocols": ["https"], "strip_path": false}
+      ]
+    },
+    {
+      "name": "frontend", "url": __FRONTEND_URL__,
+      "retries": 0, "connect_timeout": 2000, "read_timeout": 10000, "write_timeout": 10000,
+      "routes": [
+        {"name": "frontend", "paths": ["/"], "protocols": ["https"], "strip_path": false}
+      ]
+    }
+  ],
+  "plugins": [{"name": "request-transformer", "config": {"remove": {"headers": [
+    "X-User-Id", "X-Tenant-Id", "X-Role", "X-Roles", "X-Permissions", "X-Consumer-ID", "X-Consumer-Username",
+    "X-Consumer-Custom-ID", "X-Credential-Identifier", "X-Anonymous-Consumer", "X-Client-Cert", "X-Forwarded-Client-Cert"
+  ]}}}]
+}

@@ -1,0 +1,384 @@
+================================================================================
+TÀI LIỆU PHÂN TÍCH VÀ HƯỚNG DẪN TRIỂN KHAI PHẦN CHIA SẺ FILE (SHARE FILES)
+VÀ DỮ LIỆU SIÊU DỮ LIỆU (METADATA) - DỰ ÁN CLOUD-DMS
+================================================================================
+
+Tài liệu này tổng hợp toàn bộ phân tích nguyên nhân gốc rễ, ranh giới phân quyền,
+và hướng dẫn code chi tiết (Backend + Frontend) để bạn phụ trách phần này
+có thể tiến hành sửa đổi và hoàn thiện một cách đồng bộ và chính xác nhất.
+
+--------------------------------------------------------------------------------
+MỤC LỤC:
+1. BỐI CẢNH & CÁC VẤN ĐỀ HIỆN TẠI
+2. PHÂN TÍCH NGUYÊN NHÂN GỐC RỄ (ROOT CAUSES)
+3. MA TRẬN PHÂN QUYỀN CHUẨN (PERMISSION MATRIX)
+4. PHÂN BIỆT 2 LOẠI TỆP TRONG HỆ THỐNG
+5. HƯỚNG DẪN TRIỂN KHAI CHI TIẾT CHO BACKEND (.NET 8 CQRS)
+6. HƯỚNG DẪN TRIỂN KHAI CHI TIẾT CHO FRONTEND (REACT / TYPESCRIPT)
+7. CHECKLIST KIỂM THỬ (TEST CASES)
+--------------------------------------------------------------------------------
+
+
+================================================================================
+1. BỐI CẢNH & CÁC VẤN ĐỀ HIỆN TẠI
+================================================================================
+Tại màn hình "Được chia sẻ với tôi" (SharedFilesView):
+- Vấn đề 1: Người dùng được chia sẻ file hiện chỉ xem trước (Preview) hoặc tải xuống
+  (Download), nhưng hoàn toàn không xem được dữ liệu Metadata (Tiêu đề, Tác giả,
+  Năm phát hành, Tóm tắt, Từ khóa) của tài liệu.
+- Vấn đề 2: Khi người chia sẻ (Owner) phân quyền "Sửa" (Editor), thực tế người nhận
+  sẽ sửa cái gì? Hiện tại Backend đang bị hardcode chặn cứng, kể cả có quyền Editor
+  vẫn không sửa được gì.
+- Vấn đề 3: Trong hệ thống có 2 loại tệp: Tệp có Metadata (nộp theo chuẩn DSpace)
+  và Tệp chỉ tải lên thông thường (Plain File, ví dụ cookies.txt). Giao diện hiện
+  tại hiển thị y hệt nhau, không có cách nào phân biệt được.
+
+
+================================================================================
+2. PHÂN TÍCH NGUYÊN NHÂN GỐC RỄ (ROOT CAUSES)
+================================================================================
+
+2.1. TẠI SAO NGƯỜI DÙNG KHÔNG XEM ĐƯỢC METADATA?
+------------------------------------------------
+- Phía Frontend (Cloud-DMS-FE/src/features/user/views/SharedFilesView.tsx):
+  + Component DocumentDetailsModal và state selectedMetadataFileId đã được import
+    và khai báo sẵn (dòng 34, dòng 70), nhưng KHÔNG CÓ NÚT BẤM NÀO trên Card
+    hoặc Table để gán setSelectedMetadataFileId(file.id) và mở Modal.
+  + Trên Card hiện chỉ có 2 icon: Eye (Preview) và Download.
+- Phía Backend (Cloud-DMS/src/.../Queries/GetSharedFiles/GetSharedFilesQuery.cs):
+  + Khi truy vấn danh sách file chia sẻ, Entity FileEntry không được .Include(f => f.Metadata).
+  + Constructor của SharedFileItemDto có nhận Title, Author, Abstract, Keywords
+    nhưng Handler không map vào, dẫn đến metadata trả về Frontend luôn là null.
+  + Lưu ý: API chi tiết tài liệu (GET /api/documents/{fileId}/details) thì ĐÃ CÓ
+    logic cho phép người có FileShare với CanRead == true đọc full metadata.
+    Chỉ là Frontend chưa có nút bấm để mở!
+
+2.2. QUYỀN SỬA (EDITOR) ĐANG BỊ HỔNG Ở ĐÂU?
+-------------------------------------------
+- Phía Backend:
+  + File UpdateDocumentMetadataCommandHandler.cs (cập nhật metadata):
+    Đang kiểm tra:
+    "if (fileEntry.OwnerId != currentUserId.Value && _currentUserService.Role != 'TenantAdmin')"
+  + File ReplaceDocumentFileCommandHandler.cs (thay thế tệp / tải phiên bản mới):
+    Cũng kiểm tra y hệt: chỉ Owner hoặc TenantAdmin mới được phép.
+  + Kết quả: Dù người chia sẻ cấp quyền Editor (CanWrite = true trong bảng FileShares),
+    người nhận vẫn bị Backend từ chối: "Bạn không có quyền chỉnh sửa tài liệu này".
+
+2.3. SỰ KHÁC BIỆT GIỮA 2 LOẠI FILE
+-----------------------------------
+- Loại 1: Plain File (Tệp tải lên thông thường - như cookies.txt, ảnh, zip thô):
+  + Người dùng tải lên My Drive bằng kéo thả thông thường.
+  + Bản ghi FileEntry.Metadata là NULL.
+  + Chỉ có thông tin tệp vật lý: Tên file, kích thước, định dạng, ngày tạo.
+- Loại 2: Document / Metadata File (Tài liệu có siêu dữ liệu theo chuẩn DSpace):
+  + Người dùng nộp qua form "Nộp tài liệu có siêu dữ liệu" hoặc nộp hồ sơ phòng ban.
+  + Bản ghi FileEntry.Metadata tồn tại (1-1): Có Title (Tiêu đề tài liệu),
+    Author (Tác giả), IssueYear (Năm phát hành), Abstract (Tóm tắt trích yếu),
+    Keywords (Từ khóa phân loại), Description (Mô tả).
+  + Tên hiển thị chính là Title (ví dụ: "Báo cáo tài chính quý 3"), còn tên file
+    vật lý (report_q3.pdf) chỉ là phụ.
+
+
+================================================================================
+3. MA TRẬN PHÂN QUYỀN CHUẨN (PERMISSION MATRIX)
+================================================================================
+
++-----------------------------------------+----------+----------+---------------+
+| Hành động / Thao tác                    | Người xem| Chỉnh sửa| Chủ sở hữu    |
+|                                         | (Viewer) | (Editor) | (Owner)/Admin |
++-----------------------------------------+----------+----------+---------------+
+| 1. Xem trước tệp (Preview)              |   CÓ     |   CÓ     |      CÓ       |
+| 2. Tải xuống tệp (Download)             |   CÓ     |   CÓ     |      CÓ       |
+| 3. Xem thông tin & Siêu dữ liệu (Modal) |   CÓ     |   CÓ     |      CÓ       |
+| 4. Sửa siêu dữ liệu (Title, Abstract...)|  KHÔNG   |   CÓ     |      CÓ       |
+| 5. Tải tệp mới thay thế (Replace File)  |  KHÔNG   |   CÓ     |      CÓ       |
+| 6. Đổi tên tệp (Rename)                 |  KHÔNG   |   CÓ     |      CÓ       |
+| 7. Bổ sung Metadata cho File thường     |  KHÔNG   |   CÓ     |      CÓ       |
+| 8. Gia hạn thời hạn lưu trữ (Retention) |  KHÔNG   |  KHÔNG   |      CÓ       |
+| 9. Phân quyền / Chia sẻ tiếp cho người  |  KHÔNG   |  KHÔNG   |      CÓ       |
+| 10. Xóa tệp vĩnh viễn (Delete)          |  KHÔNG   |  KHÔNG   |      CÓ       |
++-----------------------------------------+----------+----------+---------------+
+
+* Giải thích cụ thể người có quyền "Chỉnh sửa" (Editor) được sửa những gì:
+- Nếu file có Metadata: Được sửa thông tin mô tả văn bản (Title, OtherTitle, IssueYear,
+  IssueMonth, IssueDay, Keywords, Abstract, Description) và được phép tải lên phiên bản
+  mới (Replace File) thay thế nội dung file cũ mà vẫn giữ nguyên hồ sơ metadata.
+- Nếu file là Plain File: Được phép đổi tên hiển thị, tải file mới thay thế, hoặc
+  thực hiện "Bổ sung hồ sơ siêu dữ liệu" (chuyển đổi file thường thành tài liệu có metadata).
+- KHÔNG được phép xóa file của chủ sở hữu, KHÔNG được share lại cho người khác,
+  và KHÔNG can thiệp vào quota/thời hạn lưu trữ của Owner.
+
+
+================================================================================
+4. PHÂN BIỆT 2 LOẠI TỆP TRÊN GIAO DIỆN (UI/UX)
+================================================================================
+
+4.1. TRÊN THẺ (CARD VIEW):
+- File có Metadata (Tài liệu có hồ sơ):
+  + Hiển thị Badge: [📄 Có siêu dữ liệu] hoặc [Hồ sơ lưu trữ] màu xanh ngọc (emerald/cyan).
+  + Tên chính hiển thị: Title từ metadata (in đậm, to, rõ nghĩa).
+  + Tên file vật lý (file.name) hiển thị nhỏ hơn mờ ở bên dưới kèm đuôi file.
+  + Thêm dòng tóm tắt nhỏ: "Tác giả: Nguyễn Văn A • Năm 2026".
+  + Nút thao tác dưới chân card: Có 3 nút [Mắt - Preview], [Tải xuống - Download],
+    và [Thông tin - Info] để mở Modal xem chi tiết siêu dữ liệu.
+- File thường (Plain File):
+  + Hiển thị Badge: [📁 Tệp dữ liệu] hoặc [Tệp tải lên] màu xám/xanh dương.
+  + Hiển thị tên file gốc (file.name), dung lượng (ví dụ: 359 Bytes), định dạng (TXT).
+  + Không hiển thị các vùng metadata trống để tránh rối mắt.
+  + Nút thao tác: Vẫn có nút [Thông tin - Info] để xem thông tin kỹ thuật của file
+    (dung lượng, người tải lên, ngày chia sẻ, nhà cung cấp lưu trữ S3/Drive).
+
+4.2. TRONG MODAL CHI TIẾT (DocumentDetailsModal):
+- Nếu người nhận chỉ có quyền "Người xem" (Viewer):
+  + Toàn bộ các trường trong tab Metadata hiển thị ở chế độ Read-only.
+  + Ẩn các nút "Chỉnh sửa thông tin", "Thay thế tệp".
+- Nếu người nhận có quyền "Chỉnh sửa" (Editor):
+  + Hiển thị nút "Chỉnh sửa thông tin" (mở form sửa Title, Abstract, Keywords,...).
+  + Hiển thị nút "Thay thế tệp" (cho phép upload file mới).
+
+
+================================================================================
+5. HƯỚNG DẪN TRIỂN KHAI CHI TIẾT CHO BACKEND (.NET 8 CQRS)
+================================================================================
+
+5.1. File: Cloud-DMS/src/CleanArchCqrs.Application/Features/Files/DTOs/SharedFileItemDto.cs
+- Bổ sung cờ bool HasMetadata vào DTO:
+  public record SharedFileItemDto(
+      Guid Id,
+      Guid TenantId,
+      Guid OwnerId,
+      string OwnerName,
+      string? OwnerEmail,
+      Guid? FolderId,
+      string Name,
+      string ContentType,
+      long SizeBytes,
+      string ScanStatus,
+      Guid? StorageProviderId,
+      string? StorageProviderName,
+      string? StorageProviderType,
+      Guid? DepartmentId,
+      string? DepartmentName,
+      DateTime CreatedAt,
+      DateTime SharedAt,
+      DateTime? ExpiresAt,
+      string PermissionLevel, // "Viewer", "Editor", "Owner"
+      bool CanRead,
+      bool CanWrite,
+      bool CanDelete, 
+      string? ArchiveKind = null, 
+      long? OriginalSizeBytes = null,
+      string? Title = null,
+      string? Author = null,
+      string? Abstract = null,
+      string? Keywords = null,
+      bool HasMetadata = false
+  );
+
+5.2. File: Cloud-DMS/src/CleanArchCqrs.Application/Features/Files/Queries/GetSharedFiles/GetSharedFilesQuery.cs
+- Bước a: Bổ sung Include(f => f.Metadata) vào truy vấn FileEntries:
+  var pageRows = await scope
+      .Include(f => f.Metadata)  // <--- THÊM DÒNG NÀY
+      .Skip((request.PageNumber - 1) * request.PageSize)
+      .Take(request.PageSize + 1)
+      .ToListAsync(ct);
+
+- Bước b: Khi khởi tạo SharedFileItemDto, truyền metadata vào:
+  items.Add(new SharedFileItemDto(
+      file.Id,
+      file.TenantId,
+      file.OwnerId,
+      ownerDisplayName,
+      file.Owner?.Email,
+      file.FolderId,
+      file.Name,
+      file.ContentType,
+      file.SizeBytes,
+      file.ScanStatus ?? "Clean",
+      file.StorageProviderId,
+      file.StorageProvider?.Name,
+      file.StorageProvider?.Type.ToString(),
+      file.DepartmentId,
+      file.Department?.Name,
+      file.CreatedAt,
+      sharedAt,
+      expiresAt,
+      permissionLevel,
+      canRead,
+      canWrite,
+      canDelete,
+      file.ArchiveKind,
+      file.OriginalSizeBytes,
+      Title: file.Metadata?.Title,
+      Author: file.Metadata?.Author,
+      Abstract: file.Metadata?.Abstract,
+      Keywords: file.Metadata?.Keywords,
+      HasMetadata: file.Metadata != null
+  ));
+
+5.3. File: Cloud-DMS/src/CleanArchCqrs.Application/Features/DocumentSubmission/Commands/UpdateDocumentMetadata/UpdateDocumentMetadataCommandHandler.cs
+- Cập nhật điều kiện kiểm tra quyền chỉnh sửa để chấp nhận người có quyền CanWrite trong FileShares:
+  // Thay thế đoạn kiểm tra Anti-IDOR cũ bằng đoạn mã sau:
+  var isOwner = fileEntry.OwnerId == currentUserId.Value;
+  var isAdmin = _currentUserService.Role == "TenantAdmin";
+
+  var hasEditorShare = await _context.FileShares
+      .AsNoTracking()
+      .AnyAsync(s => s.FileEntryId == fileEntry.Id
+                  && s.SharedWithUserId == currentUserId.Value
+                  && s.CanWrite
+                  && (!s.ExpiresAt.HasValue || s.ExpiresAt > DateTime.UtcNow), cancellationToken);
+
+  if (!isOwner && !isAdmin && !hasEditorShare)
+  {
+      return Result<Unit>.Failure("Bạn không có quyền chỉnh sửa siêu dữ liệu của tài liệu này.");
+  }
+
+5.4. File: Cloud-DMS/src/CleanArchCqrs.Application/Features/DocumentSubmission/Commands/ReplaceDocumentFile/ReplaceDocumentFileCommandHandler.cs
+- Áp dụng kiểm tra tương tự như UpdateDocumentMetadata:
+  var isOwner = fileEntry.OwnerId == currentUserId.Value;
+  var isAdmin = _currentUserService.Role == "TenantAdmin";
+
+  var hasEditorShare = await _context.FileShares
+      .AsNoTracking()
+      .AnyAsync(s => s.FileEntryId == fileEntry.Id
+                  && s.SharedWithUserId == currentUserId.Value
+                  && s.CanWrite
+                  && (!s.ExpiresAt.HasValue || s.ExpiresAt > DateTime.UtcNow), cancellationToken);
+
+  if (!isOwner && !isAdmin && !hasEditorShare)
+  {
+      return Result<DocumentFileReplacedDto>.Failure("Bạn không có quyền thay thế tệp tin của tài liệu này.");
+  }
+
+
+================================================================================
+6. HƯỚNG DẪN TRIỂN KHAI CHI TIẾT CHO FRONTEND (REACT / TYPESCRIPT)
+================================================================================
+
+6.1. File: Cloud-DMS-FE/src/features/user/types/drive.types.ts
+- Bổ sung các trường vào SharedFileItem:
+  export interface SharedFileItem {
+    id: string;
+    // ... các trường hiện có ...
+    hasMetadata?: boolean;
+    title?: string | null;
+    author?: string | null;
+    abstract?: string | null;
+    keywords?: string | null;
+  }
+
+6.2. File: Cloud-DMS-FE/src/features/user/api/driveApi.ts
+- Trong hàm mapSharedFileItemDto:
+  const hasMetadata = Boolean(dto.hasMetadata || dto.metadata || dto.title);
+  return {
+    // ... các trường hiện có ...
+    hasMetadata,
+    metadata: dto.metadata ? {
+      ...dto.metadata,
+      releaseYear: dto.metadata.issueYear || dto.metadata.releaseYear || 0,
+      issueYear: dto.metadata.issueYear || dto.metadata.releaseYear || 0,
+    } : (hasMetadata ? {
+      id: '',
+      fileEntryId: dto.id,
+      title: dto.title || dto.name,
+      author: dto.author || '',
+      abstract: dto.abstract || '',
+      keywords: dto.keywords || '',
+      releaseYear: 0,
+      issueYear: 0,
+      createdAt: dto.createdAt
+    } as any : null),
+  };
+
+6.3. File: Cloud-DMS-FE/src/features/user/views/SharedFilesView.tsx
+- Bước a: Bổ sung import icon Info từ 'lucide-react':
+  import { ..., Info, Tag } from 'lucide-react';
+
+- Bước b: Trong Card View (phần render danh sách Grid View):
+  1. Thêm Badge phân biệt loại file:
+     {file.hasMetadata || file.metadata ? (
+       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+         <Tag className="w-2.5 h-2.5" />
+         Tài liệu có hồ sơ
+       </span>
+     ) : (
+       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-500">
+         Tệp tải lên
+       </span>
+     )}
+
+  2. Hiển thị thông tin tóm tắt nếu có metadata:
+     {file.metadata?.author && (
+       <p className="text-[10px] text-slate-500 truncate mt-0.5">
+         Tác giả: <span className="font-medium text-slate-700">{file.metadata.author}</span>
+       </p>
+     )}
+
+  3. Thêm nút [Info] ở cụm nút thao tác (Card Bottom):
+     <div className="flex items-center gap-1">
+       {/* Nút xem chi tiết & siêu dữ liệu */}
+       <button
+         onClick={() => setSelectedMetadataFileId(file.id)}
+         className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 transition-colors cursor-pointer"
+         title="Xem thông tin chi tiết & siêu dữ liệu"
+       >
+         <Info className="w-3.5 h-3.5" />
+       </button>
+       <button
+         onClick={() => handlePreview(file)}
+         className="p-1.5 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"
+         title="Xem trước / Mở"
+       >
+         <Eye className="w-3.5 h-3.5" />
+       </button>
+       <button
+         onClick={() => handleDownload(file)}
+         className="p-1.5 rounded-lg text-slate-500 hover:text-emerald-600 hover:bg-emerald-50 transition-colors cursor-pointer"
+         title="Tải xuống"
+       >
+         <Download className="w-3.5 h-3.5" />
+       </button>
+     </div>
+
+- Bước c: Tương tự, thêm nút Info vào cột "Thao tác" trong Table View (List Mode).
+
+- Bước d: Truyền quyền canWrite vào DocumentDetailsModal nếu cần mở modal sửa:
+  <DocumentDetailsModal
+    isOpen={Boolean(selectedMetadataFileId)}
+    fileId={selectedMetadataFileId}
+    onClose={() => setSelectedMetadataFileId(null)}
+  />
+
+
+================================================================================
+7. CHECKLIST KIỂM THỬ (TEST CASES)
+================================================================================
+
+[ ] Case 1 (Xem Metadata - Viewer):
+    - Tài khoản A nộp tài liệu có siêu dữ liệu (Title: "Kế hoạch 2026", Author, Abstract).
+    - Tài khoản A chia sẻ cho Tài khoản B với quyền "Người xem" (Viewer).
+    - Tài khoản B vào "Được chia sẻ với tôi":
+      + Thấy card có nhãn "Tài liệu có hồ sơ", hiển thị Tiêu đề "Kế hoạch 2026".
+      + Bấm nút Info (chữ i): Modal hiện ra xem được đầy đủ Tác giả, Năm, Tóm tắt, Từ khóa.
+      + Không có nút/quyền chỉnh sửa hoặc thay thế tệp.
+
+[ ] Case 2 (Phân biệt tệp thường - Plain File):
+    - Tài khoản A upload file cookies.txt thông thường lên My Drive rồi share cho B.
+    - Tài khoản B vào "Được chia sẻ với tôi":
+      + Card hiển thị nhãn "Tệp tải lên", tên file cookies.txt, không bị hiện các trường metadata rỗng.
+      + Bấm nút Info: Modal hiển thị tab "Thông tin tệp" (dung lượng, đuôi file TXT, ngày tạo, dung lượng).
+
+[ ] Case 3 (Quyền Chỉnh sửa - Editor sửa Metadata):
+    - Tài khoản A chia sẻ tài liệu cho B với quyền "Chỉnh sửa" (Editor).
+    - Tài khoản B bấm nút Info -> Chọn "Chỉnh sửa thông tin":
+      + Thay đổi Title thành "Kế hoạch 2026 - Bản sửa đổi bởi B".
+      + Bấm Lưu -> API UpdateDocumentMetadata thành công (HTTP 200), không còn lỗi 403 Forbidden.
+
+[ ] Case 4 (Quyền Chỉnh sửa - Editor thay thế tệp):
+    - Tài khoản B chọn "Thay thế tệp" (Upload file pdf mới).
+    - API ReplaceDocumentFile thành công, file mới được lưu, toàn bộ metadata được bảo toàn.
+
+================================================================================
+HẾT TÀI LIỆU
+================================================================================
